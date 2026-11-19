@@ -105,7 +105,13 @@ def _build_markup(alert: Alert, listing: Listing) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     f"🔗 Abrir en {platform}", url=listing.url
                 )
-            ]
+            ],
+            [
+                InlineKeyboardButton(
+                    "🔕 Silenciar anuncio",
+                    callback_data=f"muteitem:{listing.source}:{listing.item_id}",
+                )
+            ],
         ]
     )
 

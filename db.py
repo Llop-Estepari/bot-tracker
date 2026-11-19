@@ -50,6 +50,19 @@ CREATE TABLE IF NOT EXISTS seen_items (
 
 CREATE INDEX IF NOT EXISTS idx_seen_first_seen ON seen_items(first_seen_at);
 
+CREATE TABLE IF NOT EXISTS muted_items (
+    chat_id INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    title TEXT,
+    url TEXT,
+    muted_at TEXT NOT NULL,
+    PRIMARY KEY (chat_id, source, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_muted_items_chat
+    ON muted_items(chat_id, muted_at);
+
 CREATE TABLE IF NOT EXISTS user_locations (
     chat_id INTEGER PRIMARY KEY,
     latitude REAL NOT NULL,
@@ -164,6 +177,16 @@ class NewAlert:
     notify_existing: bool = False
 
 
+@dataclass
+class MutedItem:
+    chat_id: int
+    source: str
+    item_id: str
+    title: str | None
+    url: str | None
+    muted_at: str
+
+
 def _optional(row: aiosqlite.Row, key: str, default: Any = None) -> Any:
     """Lee una columna que puede no estar en la consulta."""
     try:
@@ -203,6 +226,17 @@ def _row_to_alert(row: aiosqlite.Row) -> Alert:
         radius_km=_optional(row, "radius_km"),
         origin_latitude=_optional(row, "origin_latitude"),
         origin_longitude=_optional(row, "origin_longitude"),
+    )
+
+
+def _row_to_muted_item(row: aiosqlite.Row) -> MutedItem:
+    return MutedItem(
+        chat_id=row["chat_id"],
+        source=row["source"],
+        item_id=row["item_id"],
+        title=row["title"],
+        url=row["url"],
+        muted_at=row["muted_at"],
     )
 
 
@@ -577,6 +611,103 @@ class Database:
         )
         await self.conn.commit()
         return cursor.rowcount
+
+    # ------------------------ anuncios silenciados ----------------------- #
+
+    async def mute_item(
+        self,
+        chat_id: int,
+        source: str,
+        item_id: str,
+        title: str | None = None,
+        url: str | None = None,
+    ) -> bool:
+        """Silencia un anuncio. Devuelve True si no estaba ya silenciado."""
+        cursor = await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO muted_items
+                (chat_id, source, item_id, title, url, muted_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (chat_id, source, item_id, title, url, utcnow_iso()),
+        )
+        inserted = cursor.rowcount > 0
+        if not inserted:
+            # Si ya estaba silenciado, conserva la fecha original pero
+            # completa los datos que pueda traer el aviso.
+            await self.conn.execute(
+                """
+                UPDATE muted_items SET
+                    title = COALESCE(?, title),
+                    url = COALESCE(?, url)
+                WHERE chat_id = ? AND source = ? AND item_id = ?
+                """,
+                (title, url, chat_id, source, item_id),
+            )
+        await self.conn.commit()
+        return inserted
+
+    async def unmute_item(
+        self, chat_id: int, source: str, item_id: str
+    ) -> bool:
+        cursor = await self.conn.execute(
+            "DELETE FROM muted_items"
+            " WHERE chat_id = ? AND source = ? AND item_id = ?",
+            (chat_id, source, item_id),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def is_item_muted(
+        self, chat_id: int, source: str, item_id: str
+    ) -> bool:
+        async with self.conn.execute(
+            "SELECT 1 FROM muted_items"
+            " WHERE chat_id = ? AND source = ? AND item_id = ?",
+            (chat_id, source, item_id),
+        ) as cursor:
+            return await cursor.fetchone() is not None
+
+    async def muted_item_ids(
+        self, chat_id: int, source: str, item_ids: list[str]
+    ) -> set[str]:
+        """IDs de los anuncios silenciados de un chat entre los indicados."""
+        if not item_ids:
+            return set()
+        muted: set[str] = set()
+        for start in range(0, len(item_ids), 500):
+            chunk = item_ids[start : start + 500]
+            if not chunk:
+                continue
+            placeholders = ",".join("?" for _ in chunk)
+            async with self.conn.execute(
+                "SELECT item_id FROM muted_items"
+                " WHERE chat_id = ? AND source = ?"
+                f" AND item_id IN ({placeholders})",
+                (chat_id, source, *chunk),
+            ) as cursor:
+                async for row in cursor:
+                    muted.add(str(row["item_id"]))
+        return muted
+
+    async def list_muted_items(
+        self, chat_id: int, limit: int = 20
+    ) -> list[MutedItem]:
+        async with self.conn.execute(
+            "SELECT chat_id, source, item_id, title, url, muted_at"
+            " FROM muted_items WHERE chat_id = ?"
+            " ORDER BY muted_at DESC, item_id LIMIT ?",
+            (chat_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_muted_item(row) for row in rows]
+
+    async def muted_count(self, chat_id: int) -> int:
+        async with self.conn.execute(
+            "SELECT COUNT(*) FROM muted_items WHERE chat_id = ?", (chat_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0]) if row else 0
 
     async def stats(self) -> dict[str, int]:
         async with self.conn.execute("SELECT COUNT(*) FROM alerts") as cursor:

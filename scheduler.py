@@ -331,12 +331,26 @@ class Tracker:
             seen_prices = await self._db.get_seen_prices(
                 alert.id, platform, [item.item_id for item in candidates]
             )
+            muted_ids = await self._db.muted_item_ids(
+                alert.chat_id, platform, [item.item_id for item in candidates]
+            )
 
             new_items: list[Listing] = []
             price_changes: list[tuple[Listing, float]] = []
             silent_updates: dict[str, float | None] = {}
+            muted_new: list[Listing] = []
 
             for listing in candidates:
+                if listing.item_id in muted_ids:
+                    # El anuncio está silenciado: se registra y se actualiza
+                    # su precio, pero no genera ningún aviso.
+                    if listing.item_id not in seen_prices:
+                        muted_new.append(listing)
+                    else:
+                        old_price = seen_prices[listing.item_id]
+                        if old_price is None or listing.price != old_price:
+                            silent_updates[listing.item_id] = listing.price
+                    continue
                 if listing.item_id not in seen_prices:
                     new_items.append(listing)
                     continue
@@ -353,6 +367,21 @@ class Tracker:
                     price_changes.append((listing, old_price))
                 elif listing.price != old_price:
                     silent_updates[listing.item_id] = listing.price
+
+            if muted_new:
+                await self._db.mark_seen_many(
+                    alert.id,
+                    platform,
+                    [item.item_id for item in muted_new],
+                    {item.item_id: item.price for item in muted_new},
+                )
+                logger.info(
+                    "Alerta #%s (%s): %d anuncios silenciados registrados"
+                    " en silencio",
+                    alert.id,
+                    platform,
+                    len(muted_new),
+                )
 
             if first_pass and not alert.notify_existing:
                 await self._db.update_seen_prices(
@@ -464,21 +493,41 @@ class Tracker:
 
     async def preview(
         self, alert: Alert, limit: int = 5
-    ) -> list[tuple[str, list[Listing], str | None]]:
-        """Consulta una alerta sin guardar nada (para /probar)."""
-        results: list[tuple[str, list[Listing], str | None]] = []
+    ) -> list[tuple[str, list[Listing], str | None, int]]:
+        """Consulta una alerta sin guardar nada (para /probar).
+
+        Devuelve, por plataforma, los anuncios visibles, el error (si lo hay)
+        y cuántos anuncios se han ocultado por estar silenciados.
+        """
+        results: list[tuple[str, list[Listing], str | None, int]] = []
         for platform in alert.platforms:
             source = self._sources.get(platform)
             if source is None:
-                results.append((platform, [], "fuente desconocida"))
+                results.append((platform, [], "fuente desconocida", 0))
                 continue
             try:
                 listings = await source.search(alert)
             except SourceError as exc:
-                results.append((platform, [], str(exc)))
+                results.append((platform, [], str(exc), 0))
                 continue
             filtered = [item for item in listings if matches(item, alert)]
-            results.append((platform, filtered[:limit], None))
+            muted_count = 0
+            if filtered:
+                muted_ids = await self._db.muted_item_ids(
+                    alert.chat_id,
+                    platform,
+                    [item.item_id for item in filtered],
+                )
+                if muted_ids:
+                    muted_count = sum(
+                        1 for item in filtered if item.item_id in muted_ids
+                    )
+                    filtered = [
+                        item
+                        for item in filtered
+                        if item.item_id not in muted_ids
+                    ]
+            results.append((platform, filtered[:limit], None, muted_count))
         return results
 
     # ----------------------------- ayudas ------------------------------- #

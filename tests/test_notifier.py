@@ -108,18 +108,23 @@ def test_caption_muestra_nota_con_coma():
     assert "⭐ 4,9" in caption
 
 
-def test_boton_abrir_incluye_plataforma():
+def test_botones_abrir_y_silenciar():
     alert = SimpleNamespace(id=1)
     wallapop = _build_markup(alert, make_listing())
     vinted = _build_markup(
-        alert, make_listing(source="vinted", url="https://example.com/v")
+        alert,
+        make_listing(
+            source="vinted", item_id="99", url="https://example.com/v"
+        ),
     )
 
     assert wallapop.inline_keyboard[0][0].text == "🔗 Abrir en Wallapop"
     assert vinted.inline_keyboard[0][0].text == "🔗 Abrir en Vinted"
-    texts = [
-        button.text
-        for row in wallapop.inline_keyboard
-        for button in row
-    ]
-    assert all("Silenciar" not in text for text in texts)
+
+    mute = wallapop.inline_keyboard[1][0]
+    assert mute.text == "🔕 Silenciar anuncio"
+    assert mute.callback_data == "muteitem:wallapop:1"
+
+    vinted_mute = vinted.inline_keyboard[1][0]
+    assert vinted_mute.text == "🔕 Silenciar anuncio"
+    assert vinted_mute.callback_data == "muteitem:vinted:99"

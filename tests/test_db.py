@@ -281,3 +281,58 @@ async def test_mark_checked_guarda_el_resultado(database):
     assert fetched is not None
     assert fetched.last_check_ok is True
     assert fetched.last_check_error is None
+
+
+async def test_silenciar_y_reactivar_anuncio(database):
+    assert await database.is_item_muted(1, "wallapop", "1") is False
+
+    assert (
+        await database.mute_item(
+            1, "wallapop", "1", "Bici <Slim>", "https://example.com/1"
+        )
+        is True
+    )
+    assert await database.is_item_muted(1, "wallapop", "1") is True
+    assert await database.muted_count(1) == 1
+
+    items = await database.list_muted_items(1)
+    assert len(items) == 1
+    assert items[0].title == "Bici <Slim>"
+    assert items[0].url == "https://example.com/1"
+
+    assert await database.unmute_item(1, "wallapop", "1") is True
+    assert await database.is_item_muted(1, "wallapop", "1") is False
+    assert await database.unmute_item(1, "wallapop", "1") is False
+    assert await database.list_muted_items(1) == []
+
+
+async def test_silenciar_actualiza_datos_si_ya_existia(database):
+    await database.mute_item(1, "wallapop", "1", "Bici", "https://example.com/1")
+
+    assert await database.mute_item(1, "wallapop", "1", "Bici nueva") is False
+
+    items = await database.list_muted_items(1)
+    assert items[0].title == "Bici nueva"
+    assert items[0].url == "https://example.com/1"
+
+
+async def test_silencios_aislados_por_chat(database):
+    await database.mute_item(1, "vinted", "42")
+
+    assert await database.is_item_muted(1, "vinted", "42") is True
+    assert await database.is_item_muted(2, "vinted", "42") is False
+    assert await database.list_muted_items(2) == []
+
+
+async def test_muted_item_ids_filtra_chat_y_plataforma(database):
+    await database.mute_item(1, "wallapop", "1")
+    await database.mute_item(1, "wallapop", "2")
+    await database.mute_item(1, "vinted", "2")
+    await database.mute_item(2, "wallapop", "1")
+
+    assert await database.muted_item_ids(
+        1, "wallapop", ["1", "2", "3"]
+    ) == {"1", "2"}
+    assert await database.muted_item_ids(1, "vinted", ["1", "2"]) == {"2"}
+    assert await database.muted_item_ids(3, "wallapop", ["1"]) == set()
+    assert await database.muted_item_ids(1, "wallapop", []) == set()

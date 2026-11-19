@@ -11,8 +11,10 @@ cable, ni servidor.
 - Cada búsqueda tiene su propio intervalo (60 s – 1 h, por defecto 90 s).
 - Deduplicación en SQLite: nunca recibes dos veces el mismo anuncio.
 - Aviso de **cambio de precio** cuando un anuncio ya visto sube o baja.
+- **Silencia un anuncio concreto** desde su aviso: deja de repetirse aunque
+  cambie de precio o lo encuentren otras búsquedas.
 - Avisos con foto, precio, ubicación, distancia, país, vendedor y su nota.
-- Un único botón para abrir el anuncio en su plataforma.
+- Botones para abrir el anuncio en su plataforma y para silenciarlo.
 - Servicio **runit**: si el proceso cae, se levanta solo; arranca con el móvil.
 - Todo se gestiona desde el chat: no hay que editar archivos para cambiar
   filtros.
@@ -166,6 +168,7 @@ En Wallapop se busca por defecto **solo con envío disponible**. Se cambia con
 | --- | --- |
 | `/nuevo` | Crear una búsqueda paso a paso |
 | `/lista` | Ver todas tus búsquedas |
+| `/silenciados` | Ver y reactivar anuncios silenciados |
 | `/ver <id>` | Detalle de una búsqueda |
 | `/probar <id>` | Consultar ahora y ver resultados sin guardar nada |
 | `/ubicacion` | Definir tu ubicación para el filtro de distancia |
@@ -245,6 +248,7 @@ plataforma aparece en el botón, que abre el anuncio directamente:
 
 ```text
 [ 🔗 Abrir en Wallapop ]
+[ 🔕 Silenciar anuncio ]
 ```
 
 El vendedor se muestra con su nota sobre 5 cuando la plataforma la ofrece:
@@ -253,8 +257,11 @@ El vendedor se muestra con su nota sobre 5 cuando la plataforma la ofrece:
 👤 A3 A. ⭐ 5,0
 ```
 
-Si no tiene valoraciones, aparece solo el nombre. Para silenciar una búsqueda,
-usa `/pausar <id>`.
+Si no tiene valoraciones, aparece solo el nombre. Si un anuncio concreto te
+molesta (aunque encaje en el filtro y cambie de precio cada rato), pulsa
+**«Silenciar anuncio»**: dejará de avisar en **todas tus búsquedas**. Puedes
+verlo y reactivarlo con `/silenciados`. Para pausar una búsqueda entera, usa
+`/pausar <id>`.
 
 ### Filtros avanzados
 
@@ -486,10 +493,13 @@ ls ~/.termux/boot/start-bot.sh 2>/dev/null || echo "sin arranque automático"
   inicial.
 - Cada anuncio se guarda en `seen_items`: si ya se avisó, no se repite.
 - Si un anuncio ya visto **cambia de precio** (sube o baja), se envía un aviso
-  aparte con el precio anterior y el nuevo. No se puede desactivar por
-  búsqueda. Solo se detecta mientras el anuncio siga apareciendo en los
+  aparte con el precio anterior y el nuevo. Puedes silenciar ese anuncio
+  concreto desde el propio aviso: el silencio es global para todas tus
+  búsquedas. Solo se detecta mientras el anuncio siga apareciendo en los
   resultados y cumpla los filtros; las APIs devuelven las primeras posiciones
   ordenadas por novedad.
+- Los anuncios silenciados se siguen registrando y actualizando de precio en
+  silencio, para que al reactivarlos no se reenvíen como nuevos.
 - Filtros server-side: palabras, precio, envío (Wallapop), distancia
   (Wallapop), categoría, marca y estado.
 - Filtros client-side: modo estricto, palabras excluidas, comprobación

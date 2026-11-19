@@ -403,3 +403,123 @@ async def test_error_de_red_queda_en_la_alerta(database):
     assert stored.last_checked_at is not None
     assert stored.last_check_ok is False
     assert "sin red" in (stored.last_check_error or "")
+
+
+async def test_anuncio_silenciado_no_avisa_como_nuevo(database):
+    alert = await create_alert(database, notify_existing=True)
+    await database.mute_item(
+        alert.chat_id, "wallapop", "1", "Anuncio 1", "https://example.com/1"
+    )
+    source = FakeSource([make_listing("1")])
+    notifier = FakeNotifier()
+    tracker = Tracker(
+        make_settings(), database, {"wallapop": source}, notifier
+    )
+
+    sent = await tracker.check_alert(alert)
+
+    assert sent == 0
+    assert notifier.listings == []
+    assert await database.seen_count(alert.id) == 1
+    prices = await database.get_seen_prices(alert.id, "wallapop", ["1"])
+    assert prices["1"] == 100.0
+
+
+async def test_anuncio_silenciado_no_avisa_cambios_de_precio(database):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1", price=100)])
+    notifier = FakeNotifier()
+    tracker = Tracker(
+        make_settings(), database, {"wallapop": source}, notifier
+    )
+
+    await tracker.check_alert(alert)
+    await database.mute_item(alert.chat_id, "wallapop", "1")
+
+    source.listings = [make_listing("1", price=80)]
+    sent = await tracker.check_alert(await database.get_alert(alert.id))
+
+    assert sent == 0
+    assert notifier.price_changes == []
+    prices = await database.get_seen_prices(alert.id, "wallapop", ["1"])
+    assert prices["1"] == 80.0
+
+
+async def test_silencio_global_entre_busquedas(database):
+    alert_a = await create_alert(database, name="a", notify_existing=True)
+    alert_b = await create_alert(database, name="b", notify_existing=True)
+    await database.mute_item(alert_a.chat_id, "wallapop", "1")
+    source = FakeSource([make_listing("1")])
+    notifier = FakeNotifier()
+    tracker = Tracker(
+        make_settings(), database, {"wallapop": source}, notifier
+    )
+
+    sent = await tracker.check_alert(alert_b)
+
+    assert sent == 0
+    assert notifier.listings == []
+    assert await database.seen_count(alert_b.id) == 1
+
+
+async def test_silencio_de_otro_chat_no_afecta(database):
+    alert = await create_alert(database, chat_id=1, notify_existing=True)
+    await database.mute_item(2, "wallapop", "1")
+    source = FakeSource([make_listing("1")])
+    notifier = FakeNotifier()
+    tracker = Tracker(
+        make_settings(), database, {"wallapop": source}, notifier
+    )
+
+    sent = await tracker.check_alert(alert)
+
+    assert sent == 1
+    assert notifier.listings == ["1"]
+
+
+async def test_reactivar_no_reenvia_pero_si_avisa_cambios(database):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1", price=100)])
+    notifier = FakeNotifier()
+    tracker = Tracker(
+        make_settings(), database, {"wallapop": source}, notifier
+    )
+
+    await tracker.check_alert(alert)
+    await database.mute_item(alert.chat_id, "wallapop", "1")
+
+    source.listings = [make_listing("1", price=80)]
+    assert await tracker.check_alert(
+        await database.get_alert(alert.id)
+    ) == 0
+
+    await database.unmute_item(alert.chat_id, "wallapop", "1")
+    assert await tracker.check_alert(
+        await database.get_alert(alert.id)
+    ) == 0
+    assert notifier.price_changes == []
+
+    source.listings = [make_listing("1", price=70)]
+    sent = await tracker.check_alert(await database.get_alert(alert.id))
+
+    assert sent == 1
+    assert notifier.price_changes == [("1", 80.0, 70.0)]
+
+
+async def test_preview_oculta_anuncios_silenciados(database):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1"), make_listing("2")])
+    tracker = Tracker(
+        make_settings(), database, {"wallapop": source}, FakeNotifier()
+    )
+    await database.mute_item(
+        alert.chat_id, "wallapop", "1", "Anuncio 1", "https://example.com/1"
+    )
+
+    results = await tracker.preview(alert)
+
+    platform, listings, error, muted_count = results[0]
+    assert platform == "wallapop"
+    assert [item.item_id for item in listings] == ["2"]
+    assert error is None
+    assert muted_count == 1

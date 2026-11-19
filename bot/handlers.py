@@ -32,7 +32,7 @@ from telegram.ext import (
 )
 from telegram.warnings import PTBUserWarning
 
-from db import Alert, Database, NewAlert
+from db import Alert, Database, MutedItem, NewAlert
 from filters import format_price, parse_distance, parse_price, parse_price_range
 from geo import (
     country_label,
@@ -63,6 +63,7 @@ Creo búsquedas con filtros y te aviso por aquí cada vez que aparece un anuncio
 <b>Búsquedas</b>
 /nuevo — crear una búsqueda paso a paso
 /lista — ver todas tus búsquedas
+/silenciados — ver y reactivar anuncios silenciados
 /ver &lt;id&gt; — detalle de una búsqueda
 /probar &lt;id&gt; — ver resultados ahora sin guardar nada
 /editar &lt;id&gt; &lt;campo&gt; &lt;valor&gt; — modificar una búsqueda
@@ -94,8 +95,8 @@ avisan anuncios con envío disponible. Desactívalo con
 Los <b>términos excluidos</b> son opcionales: <code>/editar 3 excluir -</code>
 los borra.
 
-Los <b>cambios de precio</b> de anuncios ya vistos se avisan siempre: tanto
-subidas como bajadas.
+Los <b>cambios de precio</b> de anuncios ya vistos se avisan tanto si suben
+como si bajan, salvo que hayas silenciado ese anuncio concreto.
 
 <b>Ejemplos</b>
 <code>/editar 3 min 100</code>
@@ -105,7 +106,9 @@ subidas como bajadas.
 <code>/editar 3 distancia 25</code>
 <code>/avanzado 3 vinted_brand=53,417</code>
 
-Cuando recibas un aviso, el botón «Silenciar búsqueda» pausa esa alerta.
+Cada aviso lleva un botón «Silenciar anuncio»: oculta ese anuncio concreto
+en todas tus búsquedas, aunque cambie de precio. Consúltalos o reactívalos
+con /silenciados. Para pausar una búsqueda entera, usa /pausar &lt;id&gt;.
 
 /estado — estado del bot
 /actualizar — actualizar el bot (solo administrador)
@@ -788,13 +791,20 @@ async def test_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     results = await _tracker(context).preview(alert)
 
     lines: list[str] = [f"🧪 <b>Prueba de #{alert.id}</b>"]
-    for platform, listings, error in results:
+    for platform, listings, error, muted_count in results:
         label = PLATFORM_LABELS.get(platform, platform)
         if error:
             lines.append(f"⚠️ <b>{label}</b>: {html.escape(error)}")
             continue
         if not listings:
-            lines.append(f"· <b>{label}</b>: sin resultados ahora mismo")
+            if muted_count:
+                plural = "s" if muted_count != 1 else ""
+                lines.append(
+                    f"· <b>{label}</b>: {muted_count} silenciado{plural},"
+                    " sin resultados visibles"
+                )
+            else:
+                lines.append(f"· <b>{label}</b>: sin resultados ahora mismo")
             continue
         lines.append(f"<b>{label}</b>")
         for listing in listings:
@@ -811,6 +821,11 @@ async def test_alert(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             lines.append(
                 f"• <a href=\"{html.escape(listing.url, quote=True)}\">"
                 f"{html.escape(listing.title)}</a> — <b>{price}</b>{suffix}"
+            )
+        if muted_count:
+            plural = "s" if muted_count != 1 else ""
+            lines.append(
+                f"<i>{muted_count} silenciado{plural} oculto{plural}</i>"
             )
     await send_long(update, "\n".join(lines))
 
@@ -1613,6 +1628,222 @@ async def delete_callback(
 
 
 # --------------------------------------------------------------------------- #
+# Silenciar anuncios concretos
+# --------------------------------------------------------------------------- #
+
+
+def _parse_mute_data(
+    data: str | None, prefix: str
+) -> tuple[str, str] | None:
+    """Extrae (plataforma, id) de un callback muteitem/unmuteitem."""
+    if not data:
+        return None
+    parts = data.split(":", 2)
+    if len(parts) != 3 or parts[0] != prefix:
+        return None
+    source = parts[1].strip()
+    item_id = parts[2].strip()
+    if source not in PLATFORM_LABELS or not item_id:
+        return None
+    return source, item_id
+
+
+def _message_listing_meta(
+    message: object | None,
+) -> tuple[str | None, str | None]:
+    """Título y URL del anuncio a partir del aviso de Telegram."""
+    if message is None:
+        return None, None
+    text = (
+        getattr(message, "caption", None)
+        or getattr(message, "text", None)
+        or ""
+    )
+    title = None
+    for line in text.splitlines():
+        if line.startswith("🛒 "):
+            title = line.removeprefix("🛒 ").strip() or None
+            break
+    url = None
+    markup = getattr(message, "reply_markup", None)
+    if markup is not None:
+        for row in markup.inline_keyboard:
+            for button in row:
+                if getattr(button, "url", None):
+                    url = button.url
+                    break
+            if url:
+                break
+    return title, url
+
+
+def _muted_list_view(
+    items: list[MutedItem], total: int
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    if not items:
+        return "🔕 No tienes anuncios silenciados.", None
+    lines = ["🔕 <b>Anuncios silenciados</b>", ""]
+    rows: list[list[InlineKeyboardButton]] = []
+    for item in items:
+        platform = PLATFORM_LABELS.get(item.source, item.source)
+        label = item.title or f"{platform} · {item.item_id}"
+        if item.url:
+            lines.append(
+                f"• <a href=\"{html.escape(item.url, quote=True)}\">"
+                f"{html.escape(label)}</a> · {platform}"
+            )
+        else:
+            lines.append(f"• {html.escape(label)} · {platform}")
+        short = label if len(label) <= 24 else f"{label[:23]}…"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"🔔 Reactivar: {short}",
+                    callback_data=(
+                        f"unmuteitem:{item.source}:{item.item_id}"
+                    ),
+                )
+            ]
+        )
+    if total > len(items):
+        lines.append("")
+        lines.append(f"… y {total - len(items)} más.")
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def mute_item_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    assert query is not None
+    chat = update.effective_chat
+    if chat is None:
+        return
+    parsed = _parse_mute_data(query.data, "muteitem")
+    if parsed is None:
+        await query.answer()
+        return
+    source, item_id = parsed
+    message = query.message
+    title, url = _message_listing_meta(message)
+
+    inserted = await _db(context).mute_item(
+        chat.id, source, item_id, title, url
+    )
+    await query.answer(
+        "Anuncio silenciado" if inserted else "Ya estaba silenciado"
+    )
+
+    # Quita solo el botón de silencio; el de abrir sigue disponible.
+    markup = getattr(message, "reply_markup", None)
+    if markup is not None:
+        rows = [
+            [
+                button
+                for button in row
+                if not (button.callback_data or "").startswith(
+                    "muteitem:"
+                )
+            ]
+            for row in markup.inline_keyboard
+        ]
+        rows = [row for row in rows if row]
+        try:
+            await query.edit_message_reply_markup(
+                InlineKeyboardMarkup(rows) if rows else None
+            )
+        except TelegramError:
+            pass
+
+    if not inserted:
+        return
+
+    label = title or f"{PLATFORM_LABELS[source]} · {item_id}"
+    await _notifier(context).send_text(
+        chat.id,
+        f"🔕 Anuncio silenciado: <b>{html.escape(label)}</b>\n"
+        "No volverás a recibir avisos de este anuncio en ninguna búsqueda.\n"
+        "Puedes reactivarlo aquí o desde /silenciados.",
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "🔔 Reactivar",
+                        callback_data=f"unmuteitem:{source}:{item_id}",
+                    )
+                ]
+            ]
+        ),
+    )
+
+
+async def unmute_item_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    assert query is not None
+    chat = update.effective_chat
+    if chat is None:
+        return
+    parsed = _parse_mute_data(query.data, "unmuteitem")
+    if parsed is None:
+        await query.answer()
+        return
+    source, item_id = parsed
+    db = _db(context)
+    removed = await db.unmute_item(chat.id, source, item_id)
+    await query.answer(
+        "Anuncio reactivado" if removed else "No estaba silenciado"
+    )
+
+    message = query.message
+    message_text = getattr(message, "text", None) or ""
+    if message_text.startswith("🔕 Anuncios silenciados"):
+        items = await db.list_muted_items(chat.id, limit=20)
+        total = await db.muted_count(chat.id)
+        text, markup = _muted_list_view(items, total)
+        try:
+            await query.edit_message_text(
+                text,
+                parse_mode="HTML",
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+        except TelegramError:
+            pass
+        return
+
+    try:
+        await query.edit_message_text(
+            "🔔 Anuncio reactivado.", reply_markup=None
+        )
+    except TelegramError:
+        try:
+            await query.edit_message_reply_markup(None)
+        except TelegramError:
+            pass
+
+
+async def muted_list_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    chat = update.effective_chat
+    message = update.effective_message
+    if chat is None or message is None:
+        return
+    db = _db(context)
+    items = await db.list_muted_items(chat.id, limit=20)
+    total = await db.muted_count(chat.id)
+    text, markup = _muted_list_view(items, total)
+    await message.reply_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=markup,
+        disable_web_page_preview=True,
+    )
+
+
+# --------------------------------------------------------------------------- #
 # Registro
 # --------------------------------------------------------------------------- #
 
@@ -1676,6 +1907,7 @@ def register_handlers(app: Application, settings: Settings) -> None:
     app.add_handler(build_new_conversation())
     app.add_handler(CommandHandler(["start", "ayuda", "help"], help_command))
     app.add_handler(CommandHandler("lista", list_alerts))
+    app.add_handler(CommandHandler("silenciados", muted_list_command))
     app.add_handler(CommandHandler("ver", view_alert))
     app.add_handler(CommandHandler("probar", test_alert))
     app.add_handler(CommandHandler("ubicacion", location_command))
@@ -1689,6 +1921,12 @@ def register_handlers(app: Application, settings: Settings) -> None:
     app.add_handler(CommandHandler("actualizar", update_command))
     app.add_handler(CommandHandler("iphone", iphone_command))
     app.add_handler(CallbackQueryHandler(update_callback, pattern=r"^upd:"))
+    app.add_handler(
+        CallbackQueryHandler(mute_item_callback, pattern=r"^muteitem:")
+    )
+    app.add_handler(
+        CallbackQueryHandler(unmute_item_callback, pattern=r"^unmuteitem:")
+    )
     app.add_handler(CallbackQueryHandler(mute_callback, pattern=r"^mute:"))
     app.add_handler(CallbackQueryHandler(delete_callback, pattern=r"^del:"))
     app.add_handler(CommandHandler("cancelar", cancel_new))

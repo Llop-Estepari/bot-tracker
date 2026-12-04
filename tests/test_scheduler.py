@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+import logging
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -40,7 +41,10 @@ def make_settings(**overrides) -> Settings:
 
 
 def make_listing(
-    item_id: str, price: float = 100.0, category: str | None = None
+    item_id: str,
+    price: float = 100.0,
+    category: str | None = None,
+    created_at: datetime | None = None,
 ) -> Listing:
     return Listing(
         source="wallapop",
@@ -50,6 +54,7 @@ def make_listing(
         currency="EUR",
         url=f"https://example.com/{item_id}",
         category=category,
+        created_at=created_at,
     )
 
 
@@ -702,3 +707,37 @@ async def test_mismo_listing_id_en_aviso_y_cambio_de_precio(
     assert len(lines) == 2
     assert lines[0]["listing_id"] == lines[1]["listing_id"]
     assert [line["price"] for line in lines] == [80.0, 70.0]
+
+
+async def test_log_edad_del_anuncio(database, caplog):
+    caplog.set_level(logging.INFO, logger="scheduler")
+    alert = await create_alert(database, notify_existing=True)
+    created = datetime.now(UTC) - timedelta(minutes=5)
+    source = FakeSource([make_listing("1", created_at=created)])
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        FakeNotifier(),
+    )
+
+    await tracker.check_alert(alert)
+
+    assert "publicado hace" in caplog.text
+    assert "5.0 min" in caplog.text
+
+
+async def test_log_edad_sin_fecha_de_publicacion(database, caplog):
+    caplog.set_level(logging.INFO, logger="scheduler")
+    alert = await create_alert(database, notify_existing=True)
+    source = FakeSource([make_listing("1")])
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        FakeNotifier(),
+    )
+
+    await tracker.check_alert(alert)
+
+    assert "sin fecha de publicación" in caplog.text

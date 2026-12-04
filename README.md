@@ -759,6 +759,20 @@ Aparece cuando pasan más de 3 intervalos desde el último **intento**. Si adem�
 pone `⚠️ falló: …`, el scheduler está vivo pero las plataformas o la red
 fallan; revisa el mensaje y el latido de `/estado`.
 
+**Los avisos llegan con retraso**
+Comprueba `/lista` y `/estado`: si la última comprobación es reciente, el
+scheduler va bien. Cada aviso deja en el log la antigüedad del anuncio:
+
+```bash
+grep "publicado hace" ~/bot-tracker/logs/current | tail -20
+```
+
+Si la antigüedad es pequeña, el bot lo detectó pronto y el retraso está en la
+plataforma. Si es grande, revisa bloqueos
+(`grep -E "Enfriando|bloque|límite" ~/bot-tracker/logs/current`) y el ciclo.
+Vinted no envía la fecha de publicación: en sus avisos aparece
+`sin fecha de publicación`.
+
 **La actualización no se aplica**
 Revisa `~/bot-tracker/update.log`. El script descarta los cambios locales con
 backup y hace rollback si falla; con runit baja el servicio antes de actualizar,

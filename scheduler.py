@@ -39,6 +39,32 @@ CHECK_TIMEOUT_SECONDS = 180
 LAST_VERSION_CHECK_KEY = "last_version_check"
 
 
+def log_detection_age(
+    alert: Alert, platform: str, listing: Listing, event: str
+) -> None:
+    """Registra cuánto tardó el bot en ver un anuncio desde su publicación."""
+    if listing.created_at is None:
+        logger.info(
+            "Aviso %s %s (%s, alerta #%s): sin fecha de publicación",
+            event,
+            listing.item_id,
+            platform,
+            alert.id,
+        )
+        return
+    now = datetime.now(listing.created_at.tzinfo)
+    age = (now - listing.created_at).total_seconds()
+    logger.info(
+        "Aviso %s %s (%s, alerta #%s): publicado hace %.0f s (%.1f min)",
+        event,
+        listing.item_id,
+        platform,
+        alert.id,
+        age,
+        age / 60,
+    )
+
+
 def next_midnight(now: datetime) -> datetime:
     """Próxima medianoche local a partir de ``now``."""
     local = now.astimezone()
@@ -417,6 +443,9 @@ class Tracker:
                     overflow_changes = price_changes[index:]
                     break
                 listing = await self._enrich(source, listing)
+                log_detection_age(
+                    alert, platform, listing, "cambio de precio"
+                )
                 try:
                     await self._notifier.send_price_change(
                         alert, listing, old_price
@@ -456,6 +485,7 @@ class Tracker:
             to_send = new_items[:budget]
             for listing in to_send:
                 listing = await self._enrich(source, listing)
+                log_detection_age(alert, platform, listing, "nuevo")
                 try:
                     await self._notifier.send_listing(alert, listing)
                 except Exception:

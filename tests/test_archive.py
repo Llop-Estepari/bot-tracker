@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from listing_archive import ListingArchive
+from listing_archive import ListingArchive, make_listing_id
 from sources.base import Listing
 
 
@@ -18,6 +18,8 @@ def make_listing(**overrides) -> Listing:
         "currency": "EUR",
         "url": "https://example.com/1",
         "category": "Bicicletas",
+        "seller": "vendedor",
+        "seller_id": "42",
     }
     values.update(overrides)
     return Listing(**values)
@@ -38,11 +40,34 @@ async def test_archiva_los_cuatro_campos(tmp_path):
     lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     record = json.loads(lines[0])
-    assert set(record) == {"date", "price", "title", "category"}
+    assert set(record) == {
+        "date",
+        "listing_id",
+        "price",
+        "title",
+        "category",
+        "seller",
+        "seller_id",
+    }
     assert record["price"] == 100.0
     assert record["title"] == "Bici ñ"
     assert record["category"] == "Bicicletas"
+    assert record["seller"] == "vendedor"
+    assert record["seller_id"] == "42"
     assert record["date"].endswith("+00:00")
+    assert record["listing_id"] == make_listing_id("wallapop", "1")
+
+
+def test_listing_id_estable_y_distinto_por_anuncio_y_plataforma():
+    assert make_listing_id("wallapop", "1") == make_listing_id(
+        "wallapop", "1"
+    )
+    assert make_listing_id("wallapop", "1") != make_listing_id(
+        "wallapop", "2"
+    )
+    assert make_listing_id("wallapop", "1") != make_listing_id(
+        "vinted", "1"
+    )
 
 
 async def test_categoria_fallback_al_nombre_de_busqueda(tmp_path):
@@ -55,6 +80,19 @@ async def test_categoria_fallback_al_nombre_de_busqueda(tmp_path):
 
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["category"] == "iPhone"
+
+
+async def test_vendedor_nulo(tmp_path):
+    path = tmp_path / "listings.jsonl"
+    archive = ListingArchive(path)
+
+    await archive.record(
+        make_alert(), make_listing(seller=None, seller_id=None)
+    )
+
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["seller"] is None
+    assert record["seller_id"] is None
 
 
 async def test_append_y_precio_nulo(tmp_path):

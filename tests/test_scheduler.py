@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import scheduler as scheduler_module
 from config import Settings
 from db import Database, NewAlert
+from listing_archive import ListingArchive
 from scheduler import Tracker
 from sources.base import Listing, SourceError
 
@@ -666,3 +668,37 @@ async def test_no_archiva_cambio_de_precio_silenciado(database):
 
     assert sent == 0
     assert archive.records == []
+
+
+async def test_mismo_listing_id_en_aviso_y_cambio_de_precio(
+    database, tmp_path
+):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1", price=100)])
+    notifier = FakeNotifier()
+    archive = ListingArchive(tmp_path / "listings.jsonl")
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    await tracker.check_alert(alert)
+
+    source.listings = [make_listing("1", price=80)]
+    await tracker.check_alert(await database.get_alert(alert.id))
+
+    source.listings = [make_listing("1", price=70)]
+    await tracker.check_alert(await database.get_alert(alert.id))
+
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "listings.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len(lines) == 2
+    assert lines[0]["listing_id"] == lines[1]["listing_id"]
+    assert [line["price"] for line in lines] == [80.0, 70.0]

@@ -272,19 +272,23 @@ Cada aviso enviado se añade a `~/bot-tracker/data/listings.jsonl`. Una línea
 JSON por aviso:
 
 ```json
-{"date":"2026-12-04T12:00:00+00:00","price":250.0,"title":"iPhone 13 128 GB","category":"Video games"}
+{"date":"2026-12-04T12:00:00+00:00","listing_id":"a1b2c3d4e5f6","price":250.0,"title":"iPhone 13 128 GB","category":"Video games","seller":"vendedor","seller_id":"42"}
 ```
 
 - `date`: momento del aviso, ISO 8601 UTC.
+- `listing_id`: hash estable del anuncio. Se repite en su aviso inicial y en
+  sus cambios de precio, así que sirve para agrupar el historial.
 - `price`: precio actual. En un cambio de precio, el nuevo.
 - `title`: título del anuncio.
 - `category`: categoría del anuncio en Wallapop (último nivel de `taxonomy`);
   si no está disponible, el nombre de la búsqueda. Vinted no devuelve la
   categoría en la búsqueda, así que usa el nombre de la búsqueda.
+- `seller`: nombre del vendedor, si la plataforma lo da.
+- `seller_id`: ID del vendedor en la plataforma.
 
 Solo se guardan avisos enviados: nada de seed, overflow, silenciados ni
-`/probar`. Sin `item_id` ni plataforma, el historial se agrupa por
-`title` + `category`; títulos repetidos se mezclan.
+`/probar`. El historial de un mismo anuncio se agrupa por `listing_id`; las
+líneas antiguas (anteriores a este cambio) no tienen estos campos.
 
 Descarga desde Telegram con **`/exportar`** (solo administrador). Si supera
 ~40 MB, se envía comprimido como `.jsonl.gz`.

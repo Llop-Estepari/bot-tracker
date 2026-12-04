@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,12 @@ if TYPE_CHECKING:
     from sources.base import Listing
 
 logger = logging.getLogger(__name__)
+
+
+def make_listing_id(source: str, item_id: str) -> str:
+    """ID corto y estable para agrupar avisos y cambios de precio."""
+    raw = f"{source}:{item_id}".encode()
+    return hashlib.sha256(raw).hexdigest()[:12]
 
 
 class ListingArchive:
@@ -36,9 +43,14 @@ class ListingArchive:
 
         record = {
             "date": datetime.now(UTC).isoformat(timespec="seconds"),
+            "listing_id": make_listing_id(
+                listing.source, listing.item_id
+            ),
             "price": listing.price,
             "title": listing.title,
             "category": listing.category or alert.name,
+            "seller": listing.seller or None,
+            "seller_id": listing.seller_id or None,
         }
         line = json.dumps(
             record, ensure_ascii=False, separators=(",", ":")

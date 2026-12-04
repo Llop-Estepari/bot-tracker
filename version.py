@@ -1,4 +1,4 @@
 """Versión de la aplicación (única fuente de verdad)."""
 
-__version__ = "0.1.435479"
+__version__ = "0.1.435480"
 __release_date__ = "2026-12-04"

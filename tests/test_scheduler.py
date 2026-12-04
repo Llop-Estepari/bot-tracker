@@ -20,6 +20,8 @@ def make_settings(**overrides) -> Settings:
         "allowed_chat_ids": frozenset({1}),
         "admin_chat_ids": frozenset({1}),
         "database_path": Path("test.db"),
+        "listings_enabled": True,
+        "listings_path": Path("listings.jsonl"),
         "default_interval": 90,
         "min_interval": 60,
         "max_notifications_per_check": 15,
@@ -35,7 +37,9 @@ def make_settings(**overrides) -> Settings:
     return Settings(**values)
 
 
-def make_listing(item_id: str, price: float = 100.0) -> Listing:
+def make_listing(
+    item_id: str, price: float = 100.0, category: str | None = None
+) -> Listing:
     return Listing(
         source="wallapop",
         item_id=item_id,
@@ -43,6 +47,7 @@ def make_listing(item_id: str, price: float = 100.0) -> Listing:
         price=price,
         currency="EUR",
         url=f"https://example.com/{item_id}",
+        category=category,
     )
 
 
@@ -81,6 +86,16 @@ class FakeNotifier:
         self.texts.append(text)
         self.recipients.append((chat_id, text))
         self.markups.append(reply_markup)
+
+
+class FakeArchive:
+    def __init__(self) -> None:
+        self.records: list[tuple[int, str, float | None, str | None]] = []
+
+    async def record(self, alert, listing) -> None:
+        self.records.append(
+            (alert.id, listing.item_id, listing.price, listing.category)
+        )
 
 
 @pytest.fixture
@@ -523,3 +538,131 @@ async def test_preview_oculta_anuncios_silenciados(database):
     assert [item.item_id for item in listings] == ["2"]
     assert error is None
     assert muted_count == 1
+
+
+async def test_archiva_anuncio_nuevo_avisado(database):
+    alert = await create_alert(database, notify_existing=True)
+    source = FakeSource([make_listing("1", category="Bicis")])
+    notifier = FakeNotifier()
+    archive = FakeArchive()
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    sent = await tracker.check_alert(alert)
+
+    assert sent == 1
+    assert archive.records == [(alert.id, "1", 100.0, "Bicis")]
+
+
+async def test_no_archiva_el_primer_barrido_silencioso(database):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1")])
+    notifier = FakeNotifier()
+    archive = FakeArchive()
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    sent = await tracker.check_alert(alert)
+
+    assert sent == 0
+    assert archive.records == []
+    assert await database.seen_count(alert.id) == 1
+
+
+async def test_no_archiva_anuncio_silenciado(database):
+    alert = await create_alert(database, notify_existing=True)
+    await database.mute_item(alert.chat_id, "wallapop", "1")
+    source = FakeSource([make_listing("1")])
+    notifier = FakeNotifier()
+    archive = FakeArchive()
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    sent = await tracker.check_alert(alert)
+
+    assert sent == 0
+    assert archive.records == []
+    assert await database.seen_count(alert.id) == 1
+
+
+async def test_no_archiva_el_overflow(database):
+    alert = await create_alert(database, notify_existing=True)
+    source = FakeSource(
+        [make_listing(str(i)) for i in range(3)]
+    )
+    notifier = FakeNotifier()
+    archive = FakeArchive()
+    tracker = Tracker(
+        make_settings(max_notifications_per_check=1),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    sent = await tracker.check_alert(alert)
+
+    assert sent == 1
+    assert archive.records == [(alert.id, "0", 100.0, None)]
+    assert notifier.texts and "2 anuncios más" in notifier.texts[0]
+
+
+async def test_archiva_cambio_de_precio_avisado(database):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1", price=100)])
+    notifier = FakeNotifier()
+    archive = FakeArchive()
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    await tracker.check_alert(alert)
+    assert archive.records == []
+
+    source.listings = [make_listing("1", price=80)]
+    sent = await tracker.check_alert(await database.get_alert(alert.id))
+
+    assert sent == 1
+    assert archive.records == [(alert.id, "1", 80.0, None)]
+
+
+async def test_no_archiva_cambio_de_precio_silenciado(database):
+    alert = await create_alert(database)
+    source = FakeSource([make_listing("1", price=100)])
+    notifier = FakeNotifier()
+    archive = FakeArchive()
+    tracker = Tracker(
+        make_settings(),
+        database,
+        {"wallapop": source},
+        notifier,
+        archive=archive,
+    )
+
+    await tracker.check_alert(alert)
+    await database.mute_item(alert.chat_id, "wallapop", "1")
+
+    source.listings = [make_listing("1", price=80)]
+    sent = await tracker.check_alert(await database.get_alert(alert.id))
+
+    assert sent == 0
+    assert archive.records == []

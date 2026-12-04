@@ -107,6 +107,13 @@ def parse_search(payload: dict[str, Any], web_base: str) -> list[Listing]:
         if isinstance(timestamp, (int, float)):
             created_at = datetime.fromtimestamp(timestamp / 1000, tz=UTC)
 
+        category = None
+        taxonomy = item.get("taxonomy") or []
+        if isinstance(taxonomy, list) and taxonomy:
+            last = taxonomy[-1]
+            if isinstance(last, dict):
+                category = (last.get("name") or "").strip() or None
+
         web_slug = item.get("web_slug") or ""
         url = (
             f"{web_base}/item/{web_slug}"
@@ -130,6 +137,7 @@ def parse_search(payload: dict[str, Any], web_base: str) -> list[Listing]:
                 latitude=latitude,
                 longitude=longitude,
                 seller_id=seller_id,
+                category=category,
             )
         )
     return listings

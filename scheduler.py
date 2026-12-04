@@ -21,6 +21,7 @@ from version import __version__
 if TYPE_CHECKING:
     from config import Settings
     from db import Alert, Database
+    from listing_archive import ListingArchive
     from notifier import Notifier
     from sources.base import Source
 
@@ -54,11 +55,13 @@ class Tracker:
         db: Database,
         sources: dict[str, Source],
         notifier: Notifier,
+        archive: ListingArchive | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
         self._sources = sources
         self._notifier = notifier
+        self._archive = archive
         self._next_run: dict[int, float] = {}
         self._cooldown_until: dict[str, float] = {}
         self._stop = asyncio.Event()
@@ -429,6 +432,7 @@ class Tracker:
                 await self._db.update_seen_prices(
                     alert.id, platform, {listing.item_id: listing.price}
                 )
+                await self._archive_listing(alert, listing)
                 sent += 1
                 budget -= 1
                 await asyncio.sleep(SECONDS_BETWEEN_MESSAGES)
@@ -464,6 +468,7 @@ class Tracker:
                 await self._db.mark_seen(
                     alert.id, platform, listing.item_id, listing.price
                 )
+                await self._archive_listing(alert, listing)
                 sent += 1
                 await asyncio.sleep(SECONDS_BETWEEN_MESSAGES)
 
@@ -531,6 +536,21 @@ class Tracker:
         return results
 
     # ----------------------------- ayudas ------------------------------- #
+
+    async def _archive_listing(
+        self, alert: Alert, listing: Listing
+    ) -> None:
+        """Guarda el anuncio avisado; un fallo no afecta al aviso."""
+        if self._archive is None:
+            return
+        try:
+            await self._archive.record(alert, listing)
+        except Exception:
+            logger.exception(
+                "No se pudo archivar el anuncio %s de la alerta #%s",
+                listing.item_id,
+                alert.id,
+            )
 
     async def _enrich(self, source: Source, listing: Listing) -> Listing:
         """Completa datos del vendedor; un fallo nunca bloquea el aviso."""

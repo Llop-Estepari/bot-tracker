@@ -11,6 +11,8 @@ cable, ni servidor.
 - Cada búsqueda tiene su propio intervalo (60 s – 1 h, por defecto 90 s).
 - Deduplicación en SQLite: nunca recibes dos veces el mismo anuncio.
 - Aviso de **cambio de precio** cuando un anuncio ya visto sube o baja.
+- Archivo **JSONL** con fecha, precio, título y categoría de cada aviso, listo
+  para análisis y exportable con `/exportar`.
 - **Silencia un anuncio concreto** desde su aviso: deja de repetirse aunque
   cambie de precio o lo encuentren otras búsquedas.
 - Avisos con foto, precio, ubicación, distancia, país, vendedor y su nota.
@@ -177,6 +179,7 @@ En Wallapop se busca por defecto **solo con envío disponible**. Se cambia con
 | `/pausar <id>` / `/reanudar <id>` | Pausar o reactivar |
 | `/borrar <id>` | Eliminar (con confirmación) |
 | `/estado` | Versión, uptime, búsquedas, avisos registrados y latido del scheduler |
+| `/exportar` | Descargar el archivo JSONL de anuncios (solo administrador) |
 | `/actualizar` | Actualizar el bot desde Telegram (solo administrador) |
 | `/iphone` | Crear o desactivar una búsqueda de prueba de iPhone (solo administrador) |
 | `/ayuda` | Ayuda |
@@ -262,6 +265,54 @@ molesta (aunque encaje en el filtro y cambie de precio cada rato), pulsa
 **«Silenciar anuncio»**: dejará de avisar en **todas tus búsquedas**. Puedes
 verlo y reactivarlo con `/silenciados`. Para pausar una búsqueda entera, usa
 `/pausar <id>`.
+
+### Datos para análisis
+
+Cada aviso enviado se añade a `~/bot-tracker/data/listings.jsonl`. Una línea
+JSON por aviso:
+
+```json
+{"date":"2026-12-04T12:00:00+00:00","price":250.0,"title":"iPhone 13 128 GB","category":"Video games"}
+```
+
+- `date`: momento del aviso, ISO 8601 UTC.
+- `price`: precio actual. En un cambio de precio, el nuevo.
+- `title`: título del anuncio.
+- `category`: categoría del anuncio en Wallapop (último nivel de `taxonomy`);
+  si no está disponible, el nombre de la búsqueda. Vinted no devuelve la
+  categoría en la búsqueda, así que usa el nombre de la búsqueda.
+
+Solo se guardan avisos enviados: nada de seed, overflow, silenciados ni
+`/probar`. Sin `item_id` ni plataforma, el historial se agrupa por
+`title` + `category`; títulos repetidos se mezclan.
+
+Descarga desde Telegram con **`/exportar`** (solo administrador). Si supera
+~40 MB, se envía comprimido como `.jsonl.gz`.
+
+También puedes copiarlo a mano:
+
+```bash
+termux-setup-storage          # una vez
+cp ~/bot-tracker/data/listings.jsonl ~/storage/downloads/
+```
+
+O compartirlo con Android:
+
+```bash
+termux-share -a send ~/bot-tracker/data/listings.jsonl
+```
+
+Análisis rápido en el PC:
+
+```python
+import pandas as pd
+
+df = pd.read_json("listings.jsonl", lines=True)
+```
+
+El archivo está ignorado por Git y las actualizaciones no lo borran. Se puede
+desactivar con `LISTINGS_ENABLED=false`; la ruta se cambia con
+`LISTINGS_PATH`.
 
 ### Filtros avanzados
 
@@ -429,7 +480,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Llop-Estepari/bot-tracker/ma
 
 ### Reparar o reinstalar
 
-El instalador es idempotente y nunca borra `.env`, `tracker.db` ni `.venv`:
+El instalador es idempotente y nunca borra `.env`, `tracker.db`, `data/` ni `.venv`:
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Llop-Estepari/bot-tracker/main/install.sh)
@@ -449,7 +500,7 @@ termux-wake-unlock
 
 - `sv down` lo para ahora.
 - El fichero `down` impide que runit lo arranque al reiniciar.
-- `.env` y `tracker.db` se conservan.
+- `.env`, `tracker.db` y `data/` se conservan.
 
 Para volver a activarlo:
 
@@ -465,10 +516,10 @@ bash ~/bot-tracker/deploy/phone-uninstall.sh
 ```
 
 Elimina el servicio runit, el arranque con Termux:Boot y los atajos del widget,
-pero **conserva** `~/bot-tracker` con `.env` y `tracker.db`.
+pero **conserva** `~/bot-tracker` con `.env`, `tracker.db` y `data/`.
 
-Si además quieres borrar el proyecto (antes guarda un backup de `.env` y
-`tracker.db` en `~/bot-tracker-backups`):
+Si además quieres borrar el proyecto (antes guarda un backup de `.env`,
+`tracker.db` y `data/` en `~/bot-tracker-backups`):
 
 ```bash
 bash ~/bot-tracker/deploy/phone-uninstall.sh --purge
@@ -492,6 +543,8 @@ ls ~/.termux/boot/start-bot.sh 2>/dev/null || echo "sin arranque automático"
   avisar (salvo que hayas pedido lo contrario), para que no recibas un aluvión
   inicial.
 - Cada anuncio se guarda en `seen_items`: si ya se avisó, no se repite.
+- Cada aviso enviado se añade a `data/listings.jsonl` con fecha, precio, título
+  y categoría; los silenciados, el seed y el overflow no se escriben.
 - Si un anuncio ya visto **cambia de precio** (sube o baja), se envía un aviso
   aparte con el precio anterior y el nuevo. Puedes silenciar ese anuncio
   concreto desde el propio aviso: el silencio es global para todas tus
@@ -749,6 +802,7 @@ España`), y puedes acotar la zona con `/ubicacion` + `/editar <id> distancia`.
 main.py              Arranque: Telegram + scheduler
 config.py            Configuración desde .env
 db.py                SQLite: alertas, anuncios vistos y ubicación
+listing_archive.py   Archivo JSONL de anuncios avisados para análisis
 filters.py           Filtros de cliente (precio, radio, estricto, exclusiones)
 geo.py               Distancias (haversine), coordenadas y países
 notifier.py          Mensajes de Telegram

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import html
 import logging
+import os
+import shutil
+import tempfile
 import warnings
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -13,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputFile,
     KeyboardButton,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
@@ -55,6 +60,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 PLATFORM_LABELS = {"wallapop": "Wallapop", "vinted": "Vinted"}
 IPHONE_ALERT_NAME = "🧪 Prueba iPhone"
+EXPORT_GZIP_THRESHOLD = 40 * 1024 * 1024
 
 HELP_TEXT = """🤖 <b>Tracker de Wallapop y Vinted</b>
 
@@ -111,6 +117,7 @@ en todas tus búsquedas, aunque cambie de precio. Consúltalos o reactívalos
 con /silenciados. Para pausar una búsqueda entera, usa /pausar &lt;id&gt;.
 
 /estado — estado del bot
+/exportar — descargar los anuncios en JSONL (solo administrador)
 /actualizar — actualizar el bot (solo administrador)
 /ayuda — este mensaje
 
@@ -613,6 +620,85 @@ async def status_command(
 def _is_admin(update: Update, settings: Settings) -> bool:
     chat = update.effective_chat
     return chat is not None and chat.id in settings.effective_admin_chat_ids
+
+
+def prepare_export(
+    path: Path, threshold: int = EXPORT_GZIP_THRESHOLD
+) -> tuple[Path, bool]:
+    """Devuelve (archivo a enviar, es_temporal). Comprime si es grande."""
+    if path.stat().st_size <= threshold:
+        return path, False
+
+    fd, name = tempfile.mkstemp(
+        prefix="bot-tracker-", suffix=".jsonl.gz"
+    )
+    os.close(fd)
+    target = Path(name)
+    try:
+        with path.open("rb") as source, gzip.open(target, "wb") as dest:
+            shutil.copyfileobj(source, dest)
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return target, True
+
+
+async def export_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    message = update.effective_message
+    if message is None:
+        return
+    settings = _settings(context)
+    if not _is_admin(update, settings):
+        await message.reply_text(
+            "Solo el administrador puede exportar los anuncios."
+        )
+        return
+    if not settings.listings_enabled:
+        await message.reply_text(
+            "La recogida de anuncios está desactivada."
+        )
+        return
+
+    path = settings.listings_path
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if size <= 0:
+        await message.reply_text("Aún no hay anuncios guardados.")
+        return
+
+    await message.reply_text("📤 Preparando archivo…")
+    try:
+        send_path, temporary = await asyncio.to_thread(
+            prepare_export, path
+        )
+    except Exception:
+        logger.exception("No se pudo preparar el archivo de anuncios")
+        await message.reply_text("⚠️ No pude preparar el archivo.")
+        return
+
+    try:
+        size_mb = send_path.stat().st_size / (1024 * 1024)
+        caption = f"📄 <b>Anuncios</b> · {size_mb:.1f} MB"
+        filename = send_path.name
+        if temporary:
+            caption += " · comprimido"
+            filename = "listings.jsonl.gz"
+        with send_path.open("rb") as handle:
+            await message.reply_document(
+                document=InputFile(handle, filename=filename),
+                caption=caption,
+                parse_mode="HTML",
+            )
+    except Exception:
+        logger.exception("No se pudo enviar el archivo de anuncios")
+        await message.reply_text("⚠️ No pude enviar el archivo.")
+    finally:
+        if temporary:
+            send_path.unlink(missing_ok=True)
 
 
 def _update_lock() -> Path:
@@ -1918,6 +2004,7 @@ def register_handlers(app: Application, settings: Settings) -> None:
     app.add_handler(CommandHandler("reanudar", resume_alert))
     app.add_handler(CommandHandler("borrar", delete_alert))
     app.add_handler(CommandHandler("estado", status_command))
+    app.add_handler(CommandHandler("exportar", export_command))
     app.add_handler(CommandHandler("actualizar", update_command))
     app.add_handler(CommandHandler("iphone", iphone_command))
     app.add_handler(CallbackQueryHandler(update_callback, pattern=r"^upd:"))

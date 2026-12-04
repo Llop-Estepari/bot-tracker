@@ -42,6 +42,7 @@ class Listing:
     country_code: str | None = None
     latitude: float | None = None
     longitude: float | None = None
+    category: str | None = None
 
 
 class Source(Protocol):

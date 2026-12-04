@@ -224,6 +224,7 @@ if [ -n "$DIRTY" ]; then
         --exclude='*.db' \
         --exclude='*.db-*' \
         --exclude='*.log' \
+        --exclude=data \
         --exclude=__pycache__ \
         --exclude=.pytest_cache \
         --exclude=.ruff_cache \
@@ -267,8 +268,8 @@ else
 fi
 
 .venv/bin/python -m compileall -q \
-    main.py config.py db.py filters.py geo.py notifier.py \
-    scheduler.py bot sources scripts
+    main.py config.py db.py filters.py geo.py listing_archive.py \
+    notifier.py scheduler.py bot sources scripts
 
 echo
 echo "== 5/5 Arrancando el bot =="

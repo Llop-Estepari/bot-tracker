@@ -33,6 +33,18 @@ def _env_float(name: str, default: float) -> float:
         raise ValueError(f"{name} debe ser un número") from exc
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on", "si", "sí"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} debe ser true o false")
+
+
 def _parse_chat_ids(raw: str, name: str = "ALLOWED_CHAT_IDS") -> frozenset[int]:
     ids: set[int] = set()
     for chunk in raw.replace(";", ",").split(","):
@@ -56,6 +68,8 @@ class Settings:
     allowed_chat_ids: frozenset[int]
     admin_chat_ids: frozenset[int]
     database_path: Path
+    listings_enabled: bool
+    listings_path: Path
     default_interval: int
     min_interval: int
     max_notifications_per_check: int
@@ -79,6 +93,11 @@ class Settings:
             os.getenv("DATABASE_PATH") or PROJECT_DIR / "tracker.db"
         ).expanduser()
 
+        listings_path = Path(
+            os.getenv("LISTINGS_PATH")
+            or PROJECT_DIR / "data" / "listings.jsonl"
+        ).expanduser()
+
         min_interval = max(30, _env_int("MIN_INTERVAL_SECONDS", 60))
         default_interval = max(
             min_interval, _env_int("DEFAULT_INTERVAL_SECONDS", 90)
@@ -97,6 +116,8 @@ class Settings:
                 os.getenv("ADMIN_CHAT_IDS", ""), "ADMIN_CHAT_IDS"
             ),
             database_path=database_path,
+            listings_enabled=_env_bool("LISTINGS_ENABLED", True),
+            listings_path=listings_path,
             default_interval=default_interval,
             min_interval=min_interval,
             max_notifications_per_check=max(

@@ -70,6 +70,7 @@ def test_wallapop_parsea_anuncios():
     assert first.photo_url.startswith("https://")
     assert first.created_at is not None
     assert first.created_at.tzinfo == UTC
+    assert first.category == "Video games"
 
 
 def test_vinted_parsea_anuncios():
@@ -87,6 +88,7 @@ def test_vinted_parsea_anuncios():
     assert first.url.startswith("https://www.vinted.es/items/")
     assert first.photo_url is not None
     assert first.seller
+    assert first.category is None
 
 
 def test_vinted_construye_api_base():

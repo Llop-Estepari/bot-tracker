@@ -12,6 +12,7 @@ from telegram.ext import Application
 from bot.handlers import register_handlers
 from config import Settings
 from db import Database
+from listing_archive import ListingArchive
 from notifier import Notifier
 from scheduler import Tracker
 from sources import VintedSource, WallapopSource
@@ -45,13 +46,17 @@ async def post_init(app: Application) -> None:
         ),
     }
     notifier = Notifier(app.bot)
-    tracker = Tracker(settings, db, sources, notifier)
+    archive = ListingArchive(
+        settings.listings_path, enabled=settings.listings_enabled
+    )
+    tracker = Tracker(settings, db, sources, notifier, archive=archive)
 
     app.bot_data.update(
         db=db,
         sources=sources,
         notifier=notifier,
         tracker=tracker,
+        archive=archive,
     )
     app.bot_data["tracker_task"] = asyncio.create_task(
         tracker.run(), name="tracker"
@@ -59,6 +64,8 @@ async def post_init(app: Application) -> None:
 
     stats = await db.stats()
     logger.info("Bot listo. Búsquedas activas: %s", stats["active_alerts"])
+    if settings.listings_enabled:
+        logger.info("Anuncios para análisis: %s", settings.listings_path)
 
 
 async def post_shutdown(app: Application) -> None:
